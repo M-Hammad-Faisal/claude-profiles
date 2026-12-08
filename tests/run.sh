@@ -64,3 +64,34 @@ pass "sync backs up each account once"
 "$cli" remove work >/dev/null
 [[ ! -d "$app" && -d "$HOME/ClaudeProfiles/work" && -d "$HOME/.claude-work" ]] || fail "remove"
 pass "remove keeps data"
+
+printf '#!/bin/sh\necho "/x/Claude Other.app/Contents/MacOS/Claude.real --flag"\n' > "$tmp/ps"
+chmod +x "$tmp/ps"
+"$cli" create work >/dev/null
+! CLAUDE_PS="$tmp/ps" "$cli" login work >/dev/null 2>&1 || fail "login ignored another running Claude"
+printf '#!/bin/sh\necho "/x/claude.app/Contents/MacOS/claude --cli"\n' > "$tmp/ps"
+CLAUDE_PS="$tmp/ps" "$cli" login work >/dev/null || fail "login blocked by Claude Code CLI"
+pass "login waits for every desktop instance to quit"
+
+git init -q --bare "$tmp/remote.git"
+git -C "$repo" remote add origin "$tmp/remote.git"
+"$cli" sync >/dev/null
+branch=$(git -C "$repo" symbolic-ref --short HEAD)
+git clone -q -b "$branch" "$tmp/remote.git" "$tmp/other"
+echo other > "$tmp/other/other.md"
+git -C "$tmp/other" add -A
+git -C "$tmp/other" commit -qm other
+git -C "$tmp/other" push -q
+echo more > "$HOME/.claude-work/projects/-demo/memory/more.md"
+"$cli" sync >/dev/null || fail "sync failed when the remote was ahead"
+[[ -f "$repo/other.md" ]] || fail "remote changes not merged"
+pass "sync merges a newer remote before pushing"
+
+export CLAUDE_LAUNCHCTL=true
+mkdir -p "$tmp/a & b"
+cp "$cli" "$tmp/a & b/claude-profiles"
+"$tmp/a & b/claude-profiles" schedule 7 >/dev/null
+plutil -lint "$HOME/Library/LaunchAgents/com.claudeprofiles.sync.plist" >/dev/null || fail "invalid plist"
+rm "$tmp/a & b/claude-profiles"
+[[ "$("$cli" doctor || true)" == *"script missing"* ]] || fail "doctor missed a moved script"
+pass "schedule escapes paths and doctor finds a moved script"

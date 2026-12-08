@@ -69,7 +69,7 @@ cmd_create() {
 
   if [[ -e "$app" ]]; then
     [[ "$(bundle_id "$app")" == "$ID_PREFIX.$name" ]] || die "$app exists and was not made by this tool"
-    ! ps ax -o command | grep -F "$app/Contents/MacOS/" | grep -qv grep || die "quit $label first"
+    ! ps ax -o command | grep -F "$app/Contents/MacOS/" | grep -v grep >/dev/null || die "quit $label first"
     rm -rf "$app"
   fi
 
@@ -115,14 +115,15 @@ cmd_open() {
   fi
 }
 
+claude_running() {
+  # Any copy counts: whichever instance is running can take the sign-in link.
+  "${CLAUDE_PS:-/bin/ps}" ax -o command | grep -E '/Claude[^/]*\.app/Contents/MacOS/Claude(\.real)?( |$)' >/dev/null
+}
+
 # The claude:// sign-in link reaches a running instance, so only the target may be running.
 cmd_login() {
   [[ "${1:-}" == "original" ]] || require_profile "${1:-}"
-  local binary
-  binary="$(source_app)/Contents/MacOS/Claude"
-  if ps ax -o command | grep -F "$binary" | grep -qv grep; then
-    die "Claude is running. Quit every Claude window (Cmd+Q), then run this again from Terminal"
-  fi
+  ! claude_running || die "Claude is running. Quit every Claude window (Cmd+Q), then run this again from Terminal"
   cmd_open "$1"
   echo "Sign in now. Open your other accounts after it finishes."
 }
@@ -131,7 +132,8 @@ cmd_git_identity() {
   require_profile "${1:-}"
   [[ -n "${2:-}" && -n "${3:-}" ]] || die "usage: claude-profiles git-identity <name> <user.name> <email>"
   local file="$HOME/.claude-$1/gitconfig"
-  git config --file "$file" include.path "$HOME/.gitconfig"
+  git config --file "$file" --replace-all include.path "${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+  git config --file "$file" --add include.path "$HOME/.gitconfig"
   git config --file "$file" user.name "$2"
   git config --file "$file" user.email "$3"
   echo "Saved. Quit and reopen the profile to apply."
@@ -158,7 +160,7 @@ cmd_doctor() {
   src=$(source_app)
   echo "Claude app: $src"
   if [[ -f "$src/Contents/MacOS/Claude.real" ]] || ! codesign --verify --deep "$src" 2>/dev/null ||
-     codesign -dv "$src" 2>&1 | grep -q "Signature=adhoc"; then
+     codesign -dv "$src" 2>&1 | grep "Signature=adhoc" >/dev/null; then
     echo "  problem: the app is modified or locally signed; reinstall it to get updates back"
     problems=1
   fi
@@ -174,6 +176,14 @@ cmd_doctor() {
       problems=1
     fi
   done
+  if [[ -f "$AGENT" ]]; then
+    local scheduled
+    scheduled=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$AGENT" 2>/dev/null || true)
+    if [[ ! -x "$scheduled" ]]; then
+      echo "daily sync: script missing at $scheduled; run: claude-profiles schedule"
+      problems=1
+    fi
+  fi
   return "$problems"
 }
 
@@ -189,7 +199,12 @@ cmd_sync() {
     [[ "$seen" != *"|$real|"* ]] || continue
     seen="$seen|$real|"
     label=$(basename "$cfg")
-    if [[ "$label" == ".claude" ]]; then label="default"; else label="${label#.claude-}"; fi
+    if [[ "$label" == ".claude" ]]; then
+      label="default"
+      [[ ! -d "$HOME/.claude-default/projects" ]] || label="default-original"
+    else
+      label="${label#.claude-}"
+    fi
 
     local count=0 file
     for mem in "$cfg"/projects/*/memory; do
@@ -213,11 +228,28 @@ cmd_sync() {
     git -C "$MEMORY_REPO" commit -qm "sync: memories $(date '+%Y-%m-%d %H:%M')"
     echo "Committed $total files in $MEMORY_REPO"
   fi
-  if [[ -n "$(git -C "$MEMORY_REPO" remote)" ]] && git -C "$MEMORY_REPO" rev-parse -q --verify HEAD >/dev/null; then
-    git -C "$MEMORY_REPO" push -q -u "$(git -C "$MEMORY_REPO" remote | head -1)" HEAD
-    echo "Pushed."
-  fi
+  push_backup
 }
+
+push_backup() {
+  local remote branch status=0
+  remote=$(git -C "$MEMORY_REPO" remote | head -1)
+  [[ -n "$remote" ]] && git -C "$MEMORY_REPO" rev-parse -q --verify HEAD >/dev/null || return 0
+  branch=$(git -C "$MEMORY_REPO" symbolic-ref --short HEAD)
+  git -C "$MEMORY_REPO" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null || status=$?
+  if [[ "$status" == 0 ]]; then
+    if ! git -C "$MEMORY_REPO" pull -q --rebase "$remote" "$branch"; then
+      git -C "$MEMORY_REPO" rebase --abort 2>/dev/null || true
+      die "could not merge the remote backup; resolve it in $MEMORY_REPO (your changes are committed there)"
+    fi
+  elif [[ "$status" != 2 ]]; then
+    die "cannot reach the remote; changes are committed in $MEMORY_REPO"
+  fi
+  git -C "$MEMORY_REPO" push -q -u "$remote" HEAD
+  echo "Pushed."
+}
+
+xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 cmd_schedule() {
   local hour="${1:-9}" self
@@ -229,15 +261,15 @@ cmd_schedule() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$ID_PREFIX.sync</string>
-  <key>ProgramArguments</key><array><string>$self</string><string>sync</string></array>
-  <key>EnvironmentVariables</key><dict><key>CLAUDE_MEMORY_REPO</key><string>$MEMORY_REPO</string></dict>
+  <key>ProgramArguments</key><array><string>$(xml_escape "$self")</string><string>sync</string></array>
+  <key>EnvironmentVariables</key><dict><key>CLAUDE_MEMORY_REPO</key><string>$(xml_escape "$MEMORY_REPO")</string></dict>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>$hour</integer><key>Minute</key><integer>0</integer></dict>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/claude-profiles-sync.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/claude-profiles-sync.log</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$HOME/Library/Logs/claude-profiles-sync.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$HOME/Library/Logs/claude-profiles-sync.log")</string>
 </dict></plist>
 EOF
-  launchctl unload "$AGENT" 2>/dev/null || true
-  launchctl load "$AGENT"
+  "${CLAUDE_LAUNCHCTL:-launchctl}" unload "$AGENT" 2>/dev/null || true
+  "${CLAUDE_LAUNCHCTL:-launchctl}" load "$AGENT"
   echo "Daily sync at $hour:00"
 }
 
