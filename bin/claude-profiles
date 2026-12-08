@@ -2,7 +2,7 @@
 # Run several Claude desktop accounts side by side on one Mac, and back up their memories.
 set -euo pipefail
 
-VERSION="0.2.0"
+VERSION="0.2.1"
 
 APPS_DIR="$HOME/Applications"
 DATA_DIR="$HOME/ClaudeProfiles"
@@ -60,6 +60,27 @@ require_profile() {
   [[ "$(bundle_id "$(app_path "$1")")" == "$ID_PREFIX.$1" ]] || die "no profile '$1'; run: claude-profiles create $1"
 }
 
+# Claude does not stop a second copy on the same data folder, so find a running one first.
+# An empty data folder argument means the original account.
+running_pid() {
+  local pid command
+  while read -r pid command; do
+    [[ "$command " == "$1/Contents/MacOS/Claude "* ]] || continue
+    if [[ -n "$2" ]]; then
+      [[ "$command " == *"--user-data-dir=$2 "* ]] || continue
+    else
+      [[ "$command" != *"--user-data-dir="* ]] || continue
+    fi
+    echo "$pid"
+    return 0
+  done < <("${CLAUDE_PS:-/bin/ps}" axww -o pid=,command=)
+}
+
+focus() {
+  if [[ -n "${CLAUDE_FOCUS:-}" ]]; then "$CLAUDE_FOCUS" "$1"; return; fi
+  /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($1).activateWithOptions(3)" >/dev/null
+}
+
 cmd_create() {
   check_name "${1:-}"
   local name="$1" src app label
@@ -94,7 +115,10 @@ EOF
   {
     echo '#!/bin/bash'
     printf 'name=%q\nsrc=%q\n' "$name" "$src"
+    declare -f running_pid focus
     cat <<'EOF'
+pid=$(running_pid "$src" "$HOME/ClaudeProfiles/$name")
+if [[ -n "$pid" ]]; then focus "$pid"; exit 0; fi
 args=(-n -a "$src" --env "CLAUDE_CONFIG_DIR=$HOME/.claude-$name")
 [[ -f "$HOME/.claude-$name/gitconfig" ]] && args+=(--env "GIT_CONFIG_GLOBAL=$HOME/.claude-$name/gitconfig")
 exec "${CLAUDE_OPEN:-/usr/bin/open}" "${args[@]}" --args "--user-data-dir=$HOME/ClaudeProfiles/$name"
@@ -108,7 +132,10 @@ EOF
 
 cmd_open() {
   if [[ "${1:-}" == "original" ]]; then
-    "${CLAUDE_OPEN:-/usr/bin/open}" -n -a "$(source_app)"
+    local src pid
+    src=$(source_app)
+    pid=$(running_pid "$src" "")
+    if [[ -n "$pid" ]]; then focus "$pid"; else "${CLAUDE_OPEN:-/usr/bin/open}" -n -a "$src"; fi
   else
     require_profile "${1:-}"
     "$(app_path "$1")/Contents/MacOS/launch"
@@ -169,7 +196,7 @@ cmd_doctor() {
     [[ -d "$dir" ]] || continue
     name=$(basename "$dir")
     [[ "$(bundle_id "$(app_path "$name")")" == "$ID_PREFIX.$name" ]] || continue
-    if grep -q 'CLAUDE_CONFIG_DIR' "$(app_path "$name")/Contents/MacOS/launch" 2>/dev/null; then
+    if grep -q 'running_pid' "$(app_path "$name")/Contents/MacOS/launch" 2>/dev/null; then
       echo "profile $name: ok"
     else
       echo "profile $name: outdated; run: claude-profiles create $name"

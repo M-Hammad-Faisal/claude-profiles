@@ -57,7 +57,7 @@ The browser returns from sign-in through a `claude://` link, which reaches a run
 
 ## How it works
 
-Each launcher runs your installed Claude as a new instance with `CLAUDE_CONFIG_DIR` and `--user-data-dir` set.
+Each launcher runs your installed Claude as a new instance with `CLAUDE_CONFIG_DIR` and `--user-data-dir` set. If that account is already running, it is brought to the front instead.
 
 | What | Where |
 |---|---|

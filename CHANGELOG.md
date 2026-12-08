@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Fixed: opening an account that is already running started a second copy on the same data folder. It is now brought to the front. Run `create <name>` again to update existing launchers.
+
 ## 0.2.0
 
 - Profiles are now launchers for the installed app instead of re-signed copies, so auto-update and Anthropic's signature are kept.

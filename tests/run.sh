@@ -95,3 +95,16 @@ plutil -lint "$HOME/Library/LaunchAgents/com.claudeprofiles.sync.plist" >/dev/nu
 rm "$tmp/a & b/claude-profiles"
 [[ "$("$cli" doctor || true)" == *"script missing"* ]] || fail "doctor missed a moved script"
 pass "schedule escapes paths and doctor finds a moved script"
+
+unset CLAUDE_LAUNCHCTL
+export CLAUDE_FOCUS="$tmp/focus"
+printf '#!/bin/sh\necho "focused $1"\n' > "$CLAUDE_FOCUS"
+chmod +x "$CLAUDE_FOCUS"
+printf '#!/bin/sh\necho "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"\n' "$CLAUDE_APP" "$HOME" > "$tmp/ps"
+"$cli" create other >/dev/null
+[[ "$(CLAUDE_PS="$tmp/ps" "$cli" open work)" == "focused 42" ]] || fail "opened a second copy of a profile"
+[[ "$(CLAUDE_PS="$tmp/ps" "$cli" open other)" == "-n -a "* ]] || fail "another profile was blocked"
+[[ "$(CLAUDE_PS="$tmp/ps" "$cli" open original)" == "-n -a $CLAUDE_APP" ]] || fail "a profile counted as the original"
+printf '#!/bin/sh\necho "   7 %s/Contents/MacOS/Claude"\n' "$CLAUDE_APP" > "$tmp/ps"
+[[ "$(CLAUDE_PS="$tmp/ps" "$cli" open original)" == "focused 7" ]] || fail "opened a second original"
+pass "a running account is focused, not opened twice"
