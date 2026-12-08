@@ -94,7 +94,7 @@ Files deleted from an account are not deleted from the backup.
 
 ## Limitations
 
-- Running accounts share the Claude name and icon in the Dock.
+- **Running windows are all named "Claude".** The launchers are called `Claude <Name>`, but the Dock, menu bar and app switcher take the name and icon from the one installed app. Renaming it per account would mean copying and re-signing it, which breaks auto-update, so this tool does not. To tell windows apart, check the account shown inside each, or give each a different appearance (light or dark) in Claude's settings.
 - While a profile is running, the normal Claude icon may just focus it. Use `claude-profiles open original`.
 - Sign-in needs the other accounts to be quit.
 - Profiles share your files, SSH keys and Keychain. `git-identity` changes the commit author, not access. For real isolation use separate macOS users.
