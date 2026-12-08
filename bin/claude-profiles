@@ -2,14 +2,12 @@
 # Run several Claude desktop accounts side by side on one Mac, and back up their memories.
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 
 APPS_DIR="$HOME/Applications"
 DATA_DIR="$HOME/ClaudeProfiles"
 ID_PREFIX="com.claudeprofiles"
-ORIGINAL_ID="com.anthropic.claudefordesktop"
 MEMORY_REPO="${CLAUDE_MEMORY_REPO:-$HOME/claude-memories-backup}"
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 AGENT="$HOME/Library/LaunchAgents/$ID_PREFIX.sync.plist"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -18,16 +16,20 @@ usage() {
   cat <<EOF
 usage: claude-profiles <command>
 
-  create <name>      build "Claude <Name>.app" with its own login and config (rerun to update it)
-  list               show profiles
-  login <name>       send claude:// sign-in links to that profile ("original" to restore)
-  remove <name>      delete the profile's app; its data and memories are kept
-  sync               back up every account's memories to \$CLAUDE_MEMORY_REPO
-  schedule [hour]    run sync daily (default 9), catching up after sleep
-  unschedule         stop the daily sync
-  version            print the version
+  create <name>          add a "Claude <Name>" launcher with its own login and config
+  open <name|original>   open an account
+  login <name|original>  open an account for sign-in, once all others are quit
+  git-identity <name> <user.name> <email>
+                         commit with a different identity inside that profile
+  list                   show profiles
+  remove <name>          delete the launcher; data and memories are kept
+  doctor                 check the setup
+  sync                   back up every account's memories to \$CLAUDE_MEMORY_REPO
+  schedule [hour]        run sync daily (default 9), catching up after sleep
+  unschedule             stop the daily sync
+  version                print the version
 
-  CLAUDE_APP           source app to copy (default: Claude.app in /Applications or ~/Applications)
+  CLAUDE_APP           Claude app to launch (default: Claude.app in /Applications or ~/Applications)
   CLAUDE_MEMORY_REPO   backup folder (default: ~/claude-memories-backup)
 EOF
 }
@@ -51,46 +53,90 @@ source_app() {
   die "Claude.app not found; set CLAUDE_APP=/path/to/Claude.app"
 }
 
+bundle_id() { /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+require_profile() {
+  check_name "${1:-}"
+  [[ "$(bundle_id "$(app_path "$1")")" == "$ID_PREFIX.$1" ]] || die "no profile '$1'; run: claude-profiles create $1"
+}
+
 cmd_create() {
   check_name "${1:-}"
-  local name="$1" src app plist label
+  local name="$1" src app label
   src=$(source_app)
   app=$(app_path "$name")
   label=$(basename "$app" .app)
 
-  [[ "$src" != "$app" ]] || die "source and destination are the same app"
-  if [[ -d "$app" ]]; then
-    local id
-    id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist")
-    [[ "$id" == "$ID_PREFIX.$name" ]] || die "$app exists and was not made by this tool"
-    ! ps ax -o command | grep -F "$app/Contents/MacOS/" | grep -qv grep || die "quit $label first"
+  if [[ -e "$app" ]]; then
+    [[ "$(bundle_id "$app")" == "$ID_PREFIX.$name" ]] || die "$app exists and was not made by this tool"
+    ! ps ax -o command | grep -F "$app/Contents/MacOS/" | grep -v grep >/dev/null || die "quit $label first"
     rm -rf "$app"
   fi
 
-  mkdir -p "$APPS_DIR" "$DATA_DIR/$name" "$HOME/.claude-$name"
-  cp -R "$src" "$app"
-
-  plist="$app/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $ID_PREFIX.$name" "$plist"
-  # CFBundleName stays "Claude": Electron finds its helper apps by it.
-  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $label" "$plist" 2>/dev/null ||
-    /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $label" "$plist"
-
-  local bin="$app/Contents/MacOS"
-  [[ -f "$bin/Claude.real" ]] || mv "$bin/Claude" "$bin/Claude.real"
-  cat > "$bin/Claude" <<EOF
-#!/bin/bash
-export CLAUDE_CONFIG_DIR="\$HOME/.claude-$name"
-exec "\$(dirname "\$0")/Claude.real" --user-data-dir="\$HOME/ClaudeProfiles/$name" "\$@"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$DATA_DIR/$name" "$HOME/.claude-$name"
+  cat > "$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>$ID_PREFIX.$name</string>
+  <key>CFBundleName</key><string>$label</string>
+  <key>CFBundleExecutable</key><string>launch</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+</dict></plist>
 EOF
-  chmod +x "$bin/Claude"
+  local icon
+  icon=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$src/Contents/Info.plist" 2>/dev/null || true)
+  if [[ -n "$icon" && -f "$src/Contents/Resources/${icon%.icns}.icns" ]]; then
+    cp "$src/Contents/Resources/${icon%.icns}.icns" "$app/Contents/Resources/icon.icns"
+  fi
 
-  xattr -cr "$app"
-  codesign --force --deep --sign - "$app"
-  "$LSREGISTER" -f "$app" || true
+  {
+    echo '#!/bin/bash'
+    printf 'name=%q\nsrc=%q\n' "$name" "$src"
+    cat <<'EOF'
+args=(-n -a "$src" --env "CLAUDE_CONFIG_DIR=$HOME/.claude-$name")
+[[ -f "$HOME/.claude-$name/gitconfig" ]] && args+=(--env "GIT_CONFIG_GLOBAL=$HOME/.claude-$name/gitconfig")
+exec "${CLAUDE_OPEN:-/usr/bin/open}" "${args[@]}" --args "--user-data-dir=$HOME/ClaudeProfiles/$name"
+EOF
+  } > "$app/Contents/MacOS/launch"
+  chmod +x "$app/Contents/MacOS/launch"
 
   echo "Created $app"
-  echo "Sign in: claude-profiles login $name, open the app, sign in, then claude-profiles login original"
+  echo "Sign in: quit every Claude window, then run: claude-profiles login $name"
+}
+
+cmd_open() {
+  if [[ "${1:-}" == "original" ]]; then
+    "${CLAUDE_OPEN:-/usr/bin/open}" -n -a "$(source_app)"
+  else
+    require_profile "${1:-}"
+    "$(app_path "$1")/Contents/MacOS/launch"
+  fi
+}
+
+claude_running() {
+  # Any copy counts: whichever instance is running can take the sign-in link.
+  "${CLAUDE_PS:-/bin/ps}" ax -o command | grep -E '/Claude[^/]*\.app/Contents/MacOS/Claude(\.real)?( |$)' >/dev/null
+}
+
+# The claude:// sign-in link reaches a running instance, so only the target may be running.
+cmd_login() {
+  [[ "${1:-}" == "original" ]] || require_profile "${1:-}"
+  ! claude_running || die "Claude is running. Quit every Claude window (Cmd+Q), then run this again from Terminal"
+  cmd_open "$1"
+  echo "Sign in now. Open your other accounts after it finishes."
+}
+
+cmd_git_identity() {
+  require_profile "${1:-}"
+  [[ -n "${2:-}" && -n "${3:-}" ]] || die "usage: claude-profiles git-identity <name> <user.name> <email>"
+  local file="$HOME/.claude-$1/gitconfig"
+  git config --file "$file" --replace-all include.path "${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+  git config --file "$file" --add include.path "$HOME/.gitconfig"
+  git config --file "$file" user.name "$2"
+  git config --file "$file" user.email "$3"
+  echo "Saved. Quit and reopen the profile to apply."
 }
 
 cmd_list() {
@@ -99,38 +145,46 @@ cmd_list() {
     [[ -d "$dir" ]] || continue
     name=$(basename "$dir")
     if [[ -d "$(app_path "$name")" ]]; then echo "$name  $(app_path "$name")"
-    else echo "$name  (no app; data kept)"; fi
+    else echo "$name  (no launcher; data kept)"; fi
   done
 }
 
-cmd_login() {
-  local id
-  if [[ "${1:-}" == "original" ]]; then
-    id="$ORIGINAL_ID"
-  else
-    check_name "${1:-}"
-    [[ -d "$(app_path "$1")" ]] || die "no profile app for '$1'"
-    id="$ID_PREFIX.$1"
-  fi
-  command -v swift >/dev/null || die "needs Xcode command line tools: xcode-select --install"
-  swift - <<EOF
-import CoreServices
-import Foundation
-let status = LSSetDefaultHandlerForURLScheme("claude" as CFString, "$id" as CFString)
-if status != 0 { print("could not set handler: \(status)"); exit(1) }
-EOF
-  echo "claude:// links now open $id"
+cmd_remove() {
+  require_profile "${1:-}"
+  rm -rf "$(app_path "$1")"
+  echo "Removed the launcher. Kept $DATA_DIR/$1 and $HOME/.claude-$1"
 }
 
-cmd_remove() {
-  check_name "${1:-}"
-  local app
-  app=$(app_path "$1")
-  [[ -d "$app" ]] || die "no profile app for '$1'"
-  [[ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist")" == "$ID_PREFIX.$1" ]] ||
-    die "$app was not made by this tool"
-  rm -rf "$app"
-  echo "Removed $app. Kept $DATA_DIR/$1 and $HOME/.claude-$1"
+cmd_doctor() {
+  local src problems=0 dir name
+  src=$(source_app)
+  echo "Claude app: $src"
+  if [[ -f "$src/Contents/MacOS/Claude.real" ]] || ! codesign --verify --deep "$src" 2>/dev/null ||
+     codesign -dv "$src" 2>&1 | grep "Signature=adhoc" >/dev/null; then
+    echo "  problem: the app is modified or locally signed; reinstall it to get updates back"
+    problems=1
+  fi
+  command -v git >/dev/null || { echo "  problem: git is not installed"; problems=1; }
+  for dir in "$DATA_DIR"/*/; do
+    [[ -d "$dir" ]] || continue
+    name=$(basename "$dir")
+    [[ "$(bundle_id "$(app_path "$name")")" == "$ID_PREFIX.$name" ]] || continue
+    if grep -q 'CLAUDE_CONFIG_DIR' "$(app_path "$name")/Contents/MacOS/launch" 2>/dev/null; then
+      echo "profile $name: ok"
+    else
+      echo "profile $name: outdated; run: claude-profiles create $name"
+      problems=1
+    fi
+  done
+  if [[ -f "$AGENT" ]]; then
+    local scheduled
+    scheduled=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$AGENT" 2>/dev/null || true)
+    if [[ ! -x "$scheduled" ]]; then
+      echo "daily sync: script missing at $scheduled; run: claude-profiles schedule"
+      problems=1
+    fi
+  fi
+  return "$problems"
 }
 
 cmd_sync() {
@@ -145,7 +199,12 @@ cmd_sync() {
     [[ "$seen" != *"|$real|"* ]] || continue
     seen="$seen|$real|"
     label=$(basename "$cfg")
-    if [[ "$label" == ".claude" ]]; then label="default"; else label="${label#.claude-}"; fi
+    if [[ "$label" == ".claude" ]]; then
+      label="default"
+      [[ ! -d "$HOME/.claude-default/projects" ]] || label="default-original"
+    else
+      label="${label#.claude-}"
+    fi
 
     local count=0 file
     for mem in "$cfg"/projects/*/memory; do
@@ -169,11 +228,28 @@ cmd_sync() {
     git -C "$MEMORY_REPO" commit -qm "sync: memories $(date '+%Y-%m-%d %H:%M')"
     echo "Committed $total files in $MEMORY_REPO"
   fi
-  if [[ -n "$(git -C "$MEMORY_REPO" remote)" ]] && git -C "$MEMORY_REPO" rev-parse -q --verify HEAD >/dev/null; then
-    git -C "$MEMORY_REPO" push -q -u "$(git -C "$MEMORY_REPO" remote | head -1)" HEAD
-    echo "Pushed."
-  fi
+  push_backup
 }
+
+push_backup() {
+  local remote branch status=0
+  remote=$(git -C "$MEMORY_REPO" remote | head -1)
+  [[ -n "$remote" ]] && git -C "$MEMORY_REPO" rev-parse -q --verify HEAD >/dev/null || return 0
+  branch=$(git -C "$MEMORY_REPO" symbolic-ref --short HEAD)
+  git -C "$MEMORY_REPO" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null || status=$?
+  if [[ "$status" == 0 ]]; then
+    if ! git -C "$MEMORY_REPO" pull -q --rebase "$remote" "$branch"; then
+      git -C "$MEMORY_REPO" rebase --abort 2>/dev/null || true
+      die "could not merge the remote backup; resolve it in $MEMORY_REPO (your changes are committed there)"
+    fi
+  elif [[ "$status" != 2 ]]; then
+    die "cannot reach the remote; changes are committed in $MEMORY_REPO"
+  fi
+  git -C "$MEMORY_REPO" push -q -u "$remote" HEAD
+  echo "Pushed."
+}
+
+xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 cmd_schedule() {
   local hour="${1:-9}" self
@@ -185,15 +261,15 @@ cmd_schedule() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$ID_PREFIX.sync</string>
-  <key>ProgramArguments</key><array><string>$self</string><string>sync</string></array>
-  <key>EnvironmentVariables</key><dict><key>CLAUDE_MEMORY_REPO</key><string>$MEMORY_REPO</string></dict>
+  <key>ProgramArguments</key><array><string>$(xml_escape "$self")</string><string>sync</string></array>
+  <key>EnvironmentVariables</key><dict><key>CLAUDE_MEMORY_REPO</key><string>$(xml_escape "$MEMORY_REPO")</string></dict>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>$hour</integer><key>Minute</key><integer>0</integer></dict>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/claude-profiles-sync.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/claude-profiles-sync.log</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$HOME/Library/Logs/claude-profiles-sync.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$HOME/Library/Logs/claude-profiles-sync.log")</string>
 </dict></plist>
 EOF
-  launchctl unload "$AGENT" 2>/dev/null || true
-  launchctl load "$AGENT"
+  "${CLAUDE_LAUNCHCTL:-launchctl}" unload "$AGENT" 2>/dev/null || true
+  "${CLAUDE_LAUNCHCTL:-launchctl}" load "$AGENT"
   echo "Daily sync at $hour:00"
 }
 
@@ -204,7 +280,8 @@ cmd_unschedule() {
 }
 
 case "${1:-}" in
-  create|list|login|remove|sync|schedule|unschedule) command="$1"; shift; "cmd_$command" "$@" ;;
+  create|open|login|list|remove|doctor|sync|schedule|unschedule) command="$1"; shift; "cmd_$command" "$@" ;;
+  git-identity) shift; cmd_git_identity "$@" ;;
   version|--version|-v) echo "claude-profiles $VERSION" ;;
   ""|help|--help|-h) usage ;;
   *) usage >&2; exit 1 ;;

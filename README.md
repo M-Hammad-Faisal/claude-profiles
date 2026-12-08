@@ -5,7 +5,7 @@
 
 Run several Claude accounts side by side on one Mac, and back up each account's Claude Code memories.
 
-The Claude desktop app signs in to one account at a time. `claude-profiles` builds an extra copy of the app for each additional account, each with its own login, configuration and memory. Your original app is never modified.
+The Claude desktop app signs in to one account at a time. `claude-profiles` adds a small launcher for each additional account, which starts your installed app with a separate login, configuration and memory. The app is never copied, modified or re-signed, so it keeps updating itself.
 
 > **Unofficial.** Not affiliated with or supported by Anthropic. Read [Limitations](#limitations) before using it, and make sure your use fits Anthropic's terms and your employer's policies.
 
@@ -14,7 +14,6 @@ The Claude desktop app signs in to one account at a time. `claude-profiles` buil
 - macOS
 - Claude desktop app
 - git
-- Xcode Command Line Tools, for `login` (`xcode-select --install`)
 
 ## Install
 
@@ -30,25 +29,27 @@ This copies the script to `~/.local/bin`. Add that folder to your `PATH` if it i
 
 ```bash
 claude-profiles create work
+```
+
+To sign in, quit every Claude window (Cmd+Q), then run this from Terminal:
+
+```bash
 claude-profiles login work
 ```
 
-Open **Claude Work**, sign in with your second account, then hand sign-in links back to the original app:
-
-```bash
-claude-profiles login original
-```
-
-The `login` step is needed because the browser returns from sign-in through a `claude://` link, which only one app can receive.
+The browser returns from sign-in through a `claude://` link, which reaches a running instance. With only one account running, it reaches the right one. Afterwards open **Claude Work** from Spotlight, and your first account with `claude-profiles open original`.
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `create <name>` | Build `Claude <Name>.app`. Run again to rebuild after a Claude update |
+| `create <name>` | Add a `Claude <Name>` launcher |
+| `open <name\|original>` | Open an account |
+| `login <name\|original>` | Open an account for sign-in when no other is running |
+| `git-identity <name> <user.name> <email>` | Use a different git identity inside a profile |
 | `list` | Show profiles |
-| `login <name>` | Send `claude://` links to a profile (`original` to restore) |
-| `remove <name>` | Delete a profile's app. Its data and memories are kept |
+| `remove <name>` | Delete a launcher. Data and memories are kept |
+| `doctor` | Check the setup |
 | `sync` | Back up every account's memories |
 | `schedule [hour]` | Run `sync` daily (default 09:00) |
 | `unschedule` | Stop the daily sync |
@@ -56,13 +57,13 @@ The `login` step is needed because the browser returns from sign-in through a `c
 
 ## How it works
 
-For each profile, `create` copies the Claude app, gives the copy its own bundle identifier, wraps its executable to set `CLAUDE_CONFIG_DIR` and `--user-data-dir`, and signs the result locally.
+Each launcher runs your installed Claude as a new instance with `CLAUDE_CONFIG_DIR` and `--user-data-dir` set.
 
 | What | Where |
 |---|---|
-| App | `~/Applications/Claude <Name>.app` |
+| Launcher | `~/Applications/Claude <Name>.app` |
 | Login and app data | `~/ClaudeProfiles/<name>` |
-| Claude Code config, skills, memory | `~/.claude-<name>` |
+| Claude Code config, skills, memory, git identity | `~/.claude-<name>` |
 
 ## Memory backup
 
@@ -88,15 +89,16 @@ Files deleted from an account are not deleted from the backup.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CLAUDE_APP` | `Claude.app` in `/Applications` or `~/Applications` | App to copy |
+| `CLAUDE_APP` | `Claude.app` in `/Applications` or `~/Applications` | App to launch |
 | `CLAUDE_MEMORY_REPO` | `~/claude-memories-backup` | Backup repository |
 
 ## Limitations
 
-- Profile apps are signed locally, so they **do not auto-update**. After updating Claude, quit the profile app and run `create <name>` again.
-- Local signing drops Anthropic's signature and entitlements. Some system features may not work in profile apps, and macOS may ask for Keychain access again.
-- A Claude update could change behavior this tool depends on.
-- Profiles share your files, git and SSH credentials. This separates accounts; it is not a security sandbox.
+- Running accounts share the Claude name and icon in the Dock.
+- While a profile is running, the normal Claude icon may just focus it. Use `claude-profiles open original`.
+- Sign-in needs the other accounts to be quit.
+- Profiles share your files, SSH keys and Keychain. `git-identity` changes the commit author, not access. For real isolation use separate macOS users.
+- It relies on Claude honoring `--user-data-dir` and `CLAUDE_CONFIG_DIR`, which an update could change.
 
 ## Uninstall
 
