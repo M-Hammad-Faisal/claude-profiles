@@ -65,13 +65,37 @@ pass "sync backs up each account once"
 [[ ! -d "$app" && -d "$HOME/ClaudeProfiles/work" && -d "$HOME/.claude-work" ]] || fail "remove"
 pass "remove keeps data"
 
-printf '#!/bin/sh\necho "/x/Claude Other.app/Contents/MacOS/Claude.real --flag"\n' > "$tmp/ps"
+# Sign-in: the helper owns claude:// links only while signing in, then hands the link to that account.
+cat > "$tmp/links" <<'SH'
+#!/bin/sh
+echo "$*" >> "$LINKS_LOG"
+SH
+chmod +x "$tmp/links"
+export CLAUDE_LINKS="$tmp/links" LINKS_LOG="$tmp/links.log"
+: > "$LINKS_LOG"
+printf '#!/bin/sh\necho "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"\n' "$CLAUDE_APP" "$HOME" > "$tmp/ps"
 chmod +x "$tmp/ps"
+export CLAUDE_FOCUS="$tmp/focus"
+printf '#!/bin/sh\necho "focused $1"\n' > "$CLAUDE_FOCUS"
+chmod +x "$CLAUDE_FOCUS"
 "$cli" create work >/dev/null
-! CLAUDE_PS="$tmp/ps" "$cli" login work >/dev/null 2>&1 || fail "login ignored another running Claude"
-printf '#!/bin/sh\necho "/x/claude.app/Contents/MacOS/claude --cli"\n' > "$tmp/ps"
-CLAUDE_PS="$tmp/ps" "$cli" login work >/dev/null || fail "login blocked by Claude Code CLI"
-pass "login waits for every desktop instance to quit"
+CLAUDE_PS="$tmp/ps" CLAUDE_LOGIN_WAIT=20 "$cli" login work > "$tmp/login.out" &
+login_pid=$!
+for _ in $(seq 1 50); do grep -q "set com.claudeprofiles.router" "$LINKS_LOG" && break; sleep 0.1; done
+grep -q "set com.claudeprofiles.router" "$LINKS_LOG" || fail "links not handed to the helper"
+sleep 0.5
+CLAUDE_PS="$tmp/ps" "$cli" route "claude://auth?code=1" >/dev/null
+wait "$login_pid" || fail "login did not finish after the link arrived"
+grep -q "forward 42 claude://auth?code=1" "$LINKS_LOG" || fail "link not sent to the right account"
+[[ "$(grep -c '^set test.claude' "$LINKS_LOG")" -ge 1 ]] || fail "links not restored"
+[[ ! -f "$HOME/ClaudeProfiles/.login" ]] || fail "login state left behind"
+pass "sign-in links go to the account being signed in, then links are restored"
+
+: > "$LINKS_LOG"
+printf '%s\n' "work $(( $(date +%s) - 5000 ))" > "$HOME/ClaudeProfiles/.login"
+CLAUDE_PS="$tmp/ps" "$cli" route "claude://old" >/dev/null
+! grep -q forward "$LINKS_LOG" || fail "forwarded a stale sign-in"
+pass "a stale sign-in request is ignored"
 
 git init -q --bare "$tmp/remote.git"
 git -C "$repo" remote add origin "$tmp/remote.git"
@@ -108,3 +132,33 @@ printf '#!/bin/sh\necho "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/Claude
 printf '#!/bin/sh\necho "   7 %s/Contents/MacOS/Claude"\n' "$CLAUDE_APP" > "$tmp/ps"
 [[ "$(CLAUDE_PS="$tmp/ps" "$cli" open original)" == "focused 7" ]] || fail "opened a second original"
 pass "a running account is focused, not opened twice"
+
+# A profile whose data folder is the app's default folder matches an instance started without flags.
+mkdir -p "$HOME/Library/Application Support/Claude"
+rmdir "$HOME/ClaudeProfiles/other" 2>/dev/null || rm -rf "$HOME/ClaudeProfiles/other"
+ln -s "$HOME/Library/Application Support/Claude" "$HOME/ClaudeProfiles/other"
+printf '#!/bin/sh\necho "   9 %s/Contents/MacOS/Claude"\n' "$CLAUDE_APP" > "$tmp/ps"
+chmod +x "$tmp/ps"
+[[ "$(CLAUDE_PS="$tmp/ps" "$cli" open other)" == "focused 9" ]] || fail "default-folder account opened twice"
+pass "an account using the default data folder is recognised"
+
+# Version check: record a baseline, then compare after an update.
+rm -f "$HOME/ClaudeProfiles/.verified-version"
+unset CLAUDE_LINKS
+printf '#!/bin/sh\n' > "$tmp/ps"; chmod +x "$tmp/ps"
+export CLAUDE_PS="$tmp/ps"
+doctor_out() { "$cli" doctor 2>&1 || true; }
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 1.0" "$CLAUDE_APP/Contents/Info.plist"
+[[ "$(doctor_out)" == *"recorded as working"* ]] || fail "no baseline recorded"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 2.0" "$CLAUDE_APP/Contents/Info.plist"
+[[ "$(doctor_out)" == *"Open your accounts and run doctor again"* ]] || fail "update not noticed"
+printf '#!/bin/sh\nif [ "$1" = eww ]; then echo "/x/Claude CLAUDE_CONFIG_DIR=/somewhere/else"; else echo "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"; fi\n' "$CLAUDE_APP" "$HOME" > "$tmp/ps"
+chmod +x "$tmp/ps"
+out=$(doctor_out)
+[[ "$out" == *"is not using"* ]] || fail "wrong config folder not reported: $out"
+printf '#!/bin/sh\nif [ "$1" = eww ]; then echo "/x/Claude CLAUDE_CONFIG_DIR=%s/.claude-work"; else echo "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"; fi\n' "$HOME" "$CLAUDE_APP" "$HOME" > "$tmp/ps"
+chmod +x "$tmp/ps"
+touch "$HOME/ClaudeProfiles/work/Preferences"
+[[ "$(doctor_out)" == *"still use their own folders"* ]] || fail "healthy update not accepted"
+[[ "$(doctor_out)" == *"matches the last checked version"* ]] || fail "version not remembered"
+pass "doctor checks accounts after Claude updates"

@@ -2,13 +2,18 @@
 # Run several Claude desktop accounts side by side on one Mac, and back up their memories.
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 
 APPS_DIR="$HOME/Applications"
 DATA_DIR="$HOME/ClaudeProfiles"
 ID_PREFIX="com.claudeprofiles"
 MEMORY_REPO="${CLAUDE_MEMORY_REPO:-$HOME/claude-memories-backup}"
 AGENT="$HOME/Library/LaunchAgents/$ID_PREFIX.sync.plist"
+LOGIN_STATE="$DATA_DIR/.login"
+LOGIN_TTL=900
+ROUTER_APP="$DATA_DIR/.router/Claude Link Router.app"
+ROUTER_ID="$ID_PREFIX.router"
+VERIFIED_FILE="$DATA_DIR/.verified-version"
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -18,12 +23,13 @@ usage: claude-profiles <command>
 
   create <name>          add a "Claude <Name>" launcher with its own login and config
   open <name|original>   open an account
-  login <name|original>  open an account for sign-in, once all others are quit
+  login <name|original>  sign in to an account; other accounts can stay open
+  reset-links            point claude:// links back at the Claude app
   git-identity <name> <user.name> <email>
                          commit with a different identity inside that profile
   list                   show profiles
   remove <name>          delete the launcher; data and memories are kept
-  doctor                 check the setup
+  doctor [--confirm]     check the setup and that updates did not break it
   sync                   back up every account's memories to \$CLAUDE_MEMORY_REPO
   schedule [hour]        run sync daily (default 9), catching up after sleep
   unschedule             stop the daily sync
@@ -63,10 +69,15 @@ require_profile() {
 # Claude does not stop a second copy on the same data folder, so find a running one first.
 # An empty data folder argument means the original account.
 running_pid() {
-  local pid command
+  local pid command default_dir="$HOME/Library/Application Support/Claude" same_as_default=""
+  if [[ -n "$2" && "$(cd "$2" 2>/dev/null && pwd -P)" == "$(cd "$default_dir" 2>/dev/null && pwd -P)" ]]; then
+    same_as_default=1
+  fi
   while read -r pid command; do
     [[ "$command " == "$1/Contents/MacOS/Claude "* ]] || continue
-    if [[ -n "$2" ]]; then
+    if [[ -n "$same_as_default" && "$command" != *"--user-data-dir="* ]]; then
+      :
+    elif [[ -n "$2" ]]; then
       [[ "$command " == *"--user-data-dir=$2 "* ]] || continue
     else
       [[ "$command" != *"--user-data-dir="* ]] || continue
@@ -184,17 +195,136 @@ cmd_open() {
   fi
 }
 
-claude_running() {
-  # Any copy counts: whichever instance is running can take the sign-in link.
-  "${CLAUDE_PS:-/bin/ps}" ax -o command | grep -E '/Claude[^/]*\.app/Contents/MacOS/Claude(\.real)?( |$)' >/dev/null
+self_path() { echo "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"; }
+
+jxa() {
+  local script status=0
+  script=$(mktemp)
+  cat > "$script"
+  /usr/bin/osascript -l JavaScript "$script" "$@" || status=$?
+  rm -f "$script"
+  return "$status"
 }
 
-# The claude:// sign-in link reaches a running instance, so only the target may be running.
+# Everything that talks to macOS about claude:// links. Tests replace it with CLAUDE_LINKS.
+#   get | set <bundle id> | forward <pid> <url> | build <claude-profiles path>
+links() {
+  if [[ -n "${CLAUDE_LINKS:-}" ]]; then "$CLAUDE_LINKS" "$@"; return; fi
+  case "$1" in
+    get) jxa <<'JS'
+ObjC.import('CoreServices');
+function run() {
+  var h = ObjC.castRefToObject($.LSCopyDefaultHandlerForURLScheme($('claude')));
+  return h ? ObjC.unwrap(h) : '';
+}
+JS
+    ;;
+    set) jxa "$2" <<'JS'
+ObjC.import('CoreServices');
+function run(argv) {
+  var status = $.LSSetDefaultHandlerForURLScheme($('claude'), $(argv[0]));
+  if (status !== 0) throw new Error('LaunchServices status ' + status);
+}
+JS
+    ;;
+    forward) jxa "$2" "$3" <<'JS'
+ObjC.import('AppKit');
+function code(s) { return ((s.charCodeAt(0) << 24) | (s.charCodeAt(1) << 16) | (s.charCodeAt(2) << 8) | s.charCodeAt(3)) >>> 0; }
+function run(argv) {
+  var target = $.NSAppleEventDescriptor.descriptorWithProcessIdentifier(parseInt(argv[0], 10));
+  var event = $.NSAppleEventDescriptor.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+    code('GURL'), code('GURL'), target, -1, 0);
+  event.setParamDescriptorForKeyword($.NSAppleEventDescriptor.descriptorWithString(argv[1]), code('----'));
+  var error = Ref();
+  var reply = event.sendEventWithOptionsTimeoutError(3, 10, error);
+  if (!reply) throw new Error('no reply from Claude');
+}
+JS
+    ;;
+    build) build_router "$2" ;;
+  esac
+}
+
+# A tiny app that owns claude:// links while you sign in and hands them to the right account.
+build_router() {
+  local script plist pb=/usr/libexec/PlistBuddy escaped
+  plist="$ROUTER_APP/Contents/Info.plist"
+  rm -rf "$ROUTER_APP"
+  mkdir -p "$(dirname "$ROUTER_APP")"
+  script=$(mktemp)
+  escaped=$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+  cat > "$script" <<EOF
+on open location theURL
+	try
+		do shell script quoted form of "$escaped" & " route " & quoted form of theURL
+	end try
+end open location
+EOF
+  /usr/bin/osacompile -o "$ROUTER_APP" "$script"
+  rm -f "$script"
+  $pb -c "Set :CFBundleIdentifier $ROUTER_ID" "$plist" 2>/dev/null || $pb -c "Add :CFBundleIdentifier string $ROUTER_ID" "$plist"
+  $pb -c "Add :LSUIElement bool true" "$plist" 2>/dev/null || true
+  $pb -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" \
+      -c "Add :CFBundleURLTypes:0:CFBundleURLName string Claude sign-in link" \
+      -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+      -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string claude" "$plist"
+  /usr/bin/codesign --force --sign - "$ROUTER_APP" >/dev/null 2>&1
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$ROUTER_APP"
+}
+
+restore_links() {
+  links set "$(bundle_id "$LOGIN_SRC")" >/dev/null 2>&1 || true
+  rm -f "$LOGIN_STATE"
+}
+
+# The sign-in page ends with a claude:// link. While you sign in, that link goes to a helper
+# that passes it to the account you are signing in, so other accounts can stay open.
 cmd_login() {
-  [[ "${1:-}" == "original" ]] || require_profile "${1:-}"
-  ! claude_running || die "Claude is running. Quit every Claude window (Cmd+Q), then run this again from Terminal"
-  cmd_open "$1"
-  echo "Sign in now. Open your other accounts after it finishes."
+  local name="${1:-}" deadline
+  [[ "$name" == "original" ]] || require_profile "$name"
+  LOGIN_SRC=$(source_app)
+  links build "$(self_path)"
+  mkdir -p "$DATA_DIR"
+  printf '%s %s\n' "$name" "$(date +%s)" > "$LOGIN_STATE"
+  trap restore_links EXIT
+  trap 'exit 130' INT TERM
+  links set "$ROUTER_ID" || die "could not take over claude:// links; run: claude-profiles reset-links"
+  cmd_open "$name"
+  echo "Sign in to '$name' in its window. Your other accounts can stay open."
+  echo "Waiting for the sign-in to finish (Ctrl+C to cancel)..."
+  deadline=$(( $(date +%s) + ${CLAUDE_LOGIN_WAIT:-600} ))
+  while [[ -f "$LOGIN_STATE" ]] && (( $(date +%s) < deadline )); do sleep 1; done
+  if [[ -f "$LOGIN_STATE" ]]; then echo "No sign-in link arrived. Links are back to normal; run login again to retry."
+  else echo "Signed in."; fi
+}
+
+# Called by the helper with the claude:// link. Hands it to the account being signed in.
+cmd_route() {
+  local url="${1:-}" name="" stamp=0 src datadir="" pid=""
+  [[ -n "$url" ]] || die "usage: claude-profiles route <url>"
+  src=$(source_app)
+  [[ ! -f "$LOGIN_STATE" ]] || read -r name stamp < "$LOGIN_STATE" || true
+  if [[ -n "$name" ]] && (( $(date +%s) - ${stamp:-0} < LOGIN_TTL )); then
+    [[ "$name" == "original" ]] || datadir="$DATA_DIR/$name"
+    pid=$(running_pid "$src" "$datadir")
+  fi
+  rm -f "$LOGIN_STATE"
+  links set "$(bundle_id "$src")" >/dev/null 2>&1 || true
+  local log="$HOME/Library/Logs/claude-profiles.log"
+  mkdir -p "$(dirname "$log")"
+  if [[ -n "$pid" ]] && links forward "$pid" "$url" 2>>"$log"; then
+    echo "Sent the link to $name"
+    echo "$(date '+%F %T') sent a claude:// link to $name (pid $pid)" >> "$log"
+  else
+    echo "$(date '+%F %T') could not reach ${name:-any account}; opened the Claude app instead" >> "$log"
+    "${CLAUDE_OPEN:-/usr/bin/open}" -a "$src" "$url"
+  fi
+}
+
+cmd_reset_links() {
+  links set "$(bundle_id "$(source_app)")"
+  rm -f "$LOGIN_STATE"
+  echo "claude:// links now go to the Claude app."
 }
 
 cmd_git_identity() {
@@ -224,6 +354,55 @@ cmd_remove() {
   echo "Removed the launcher. Kept $DATA_DIR/$1 and $HOME/.claude-$1"
 }
 
+app_version() { /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist" 2>/dev/null || echo unknown; }
+
+# For each running account, check it really uses its own folders. Prints one line per
+# problem and a final "checked <n>" line.
+isolation_report() {
+  local src="$1" dir name pid out recent checked=0
+  for dir in "$DATA_DIR"/*/; do
+    [[ -d "$dir" ]] || continue
+    name=$(basename "$dir")
+    pid=$(running_pid "$src" "$DATA_DIR/$name")
+    [[ -n "$pid" ]] || continue
+    checked=$((checked + 1))
+    out=$("${CLAUDE_PS:-/bin/ps}" eww -p "$pid" -o command= 2>/dev/null || true)
+    if [[ "$out" == *CLAUDE_CONFIG_DIR=* && "$out " != *"CLAUDE_CONFIG_DIR=$HOME/.claude-$name "* ]]; then
+      echo "$name is running but is not using $HOME/.claude-$name"
+    fi
+    recent=$(find -L "$DATA_DIR/$name" -type f -mmin -1440 -print -quit 2>/dev/null || true)
+    [[ -n "$recent" ]] || echo "$name is running but wrote nothing to $DATA_DIR/$name in a day"
+  done
+  echo "checked $checked"
+}
+
+# Claude updates itself; this tool relies on two settings the app could change one day.
+check_update() {
+  local src="$1" confirm="${2:-}" version known report issues checked
+  version=$(app_version "$src")
+  known=$(cat "$VERIFIED_FILE" 2>/dev/null || true)
+  mkdir -p "$DATA_DIR"
+  if [[ "$confirm" == "--confirm" || -z "$known" ]]; then
+    echo "$version" > "$VERIFIED_FILE"
+    echo "Claude $version: recorded as working"
+    return 0
+  fi
+  [[ "$known" != "$version" ]] || { echo "Claude $version: matches the last checked version"; return 0; }
+  report=$(isolation_report "$src")
+  checked=$(printf '%s\n' "$report" | sed -n 's/^checked //p')
+  issues=$(printf '%s\n' "$report" | grep -v '^checked ' || true)
+  if [[ -n "$issues" ]]; then
+    echo "  problem: Claude updated from $known to $version and accounts may no longer be separate:"
+    printf '%s\n' "$issues" | sed 's/^/    /'
+    return 1
+  elif [[ "$checked" == 0 ]]; then
+    echo "  warning: Claude updated from $known to $version. Open your accounts and run doctor again to check them."
+  else
+    echo "$version" > "$VERIFIED_FILE"
+    echo "Claude updated from $known to $version; $checked running account(s) still use their own folders"
+  fi
+}
+
 cmd_doctor() {
   local src problems=0 dir name
   src=$(source_app)
@@ -234,6 +413,11 @@ cmd_doctor() {
     problems=1
   fi
   command -v git >/dev/null || { echo "  problem: git is not installed"; problems=1; }
+  check_update "$src" "${1:-}" || problems=1
+  if [[ "$(links get 2>/dev/null || true)" == "$ROUTER_ID" && ! -f "$LOGIN_STATE" ]]; then
+    echo "  problem: claude:// links still go to the sign-in helper; run: claude-profiles reset-links"
+    problems=1
+  fi
   for dir in "$DATA_DIR"/*/; do
     [[ -d "$dir" ]] || continue
     name=$(basename "$dir")
@@ -323,7 +507,7 @@ xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>
 cmd_schedule() {
   local hour="${1:-9}" self
   [[ "$hour" =~ ^([0-9]|1[0-9]|2[0-3])$ ]] || die "hour must be 0-23"
-  self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  self=$(self_path)
   mkdir -p "$(dirname "$AGENT")"
   cat > "$AGENT" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -349,7 +533,8 @@ cmd_unschedule() {
 }
 
 case "${1:-}" in
-  create|open|login|list|remove|doctor|sync|schedule|unschedule) command="$1"; shift; "cmd_$command" "$@" ;;
+  create|open|login|route|list|remove|doctor|sync|schedule|unschedule) command="$1"; shift; "cmd_$command" "$@" ;;
+  reset-links) cmd_reset_links ;;
   git-identity) shift; cmd_git_identity "$@" ;;
   version|--version|-v) echo "claude-profiles $VERSION" ;;
   ""|help|--help|-h) usage ;;

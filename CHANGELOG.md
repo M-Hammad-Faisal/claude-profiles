@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Added: `login` no longer needs other accounts to be quit. A small helper app receives the `claude://` sign-in link and passes it to the account being signed in, then links go back to Claude. Added `reset-links` and a log at `~/Library/Logs/claude-profiles.log`.
+- Added: `doctor` remembers the Claude version it checked and, after an update, verifies that running accounts still use their own folders (`doctor --confirm` records the current version).
+- Fixed: an account whose data folder is Claude's default folder was opened a second time when running without flags. Run `create <name>` again to update existing launchers.
+
 ## 0.3.0
 
 - Added: each launcher icon gets a coloured badge with the account's first letter, so launchers are easy to tell apart in Finder, the Dock (when pinned) and Spotlight. Run `create <name>` again to update existing launchers.
