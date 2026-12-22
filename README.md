@@ -99,11 +99,16 @@ Files deleted from an account are not deleted from the backup.
 
 ## Limitations
 
-- **Running windows are all named "Claude".** The launchers are called `Claude <Name>`, but the Dock, menu bar and app switcher take the name and icon from the one installed app. Renaming it per account would mean copying and re-signing it, which breaks auto-update, so this tool does not. Each launcher's icon carries a coloured badge with the account's initial, but once running, the window shows the plain Claude icon. To tell running windows apart, check the account shown inside each, or give each a different appearance (light or dark) in Claude's settings.
-- While a profile is running, the normal Claude icon may just focus it. Use `claude-profiles open original`.
-- While `login` runs, `claude://` links belong to the sign-in helper. Do not open other `claude://` links meanwhile.
-- Profiles share your files, SSH keys and Keychain. `git-identity` changes the commit author, not access. For real isolation use separate macOS users.
-- It relies on Claude honoring `--user-data-dir` and `CLAUDE_CONFIG_DIR`, which an update could change.
+These come from how macOS and the Claude app work, so this tool cannot remove them without re-signing Claude, which would break its signature and auto-update.
+
+- **Running windows are all named "Claude".** The launchers are called `Claude <Name>`, and each launcher icon carries a coloured badge with the account's initial. Once running, the Dock, menu bar and app switcher take the name and icon from the one installed app. To tell running windows apart, check the account shown inside each, or give each a different appearance (light or dark) in Claude's settings.
+- **Notification clicks can open either account.** macOS ties notifications to the app's bundle ID, which all accounts share, so it chooses which running instance receives the click. The notification text names the account. Turning off notifications in one account avoids the mix-up.
+- **`claude://` links go to whichever account macOS picks.** The exception is sign-in: `login` routes that link to the account you are signing in to. While `login` runs, links belong to the sign-in helper, so do not open other `claude://` links meanwhile.
+- **Accounts share the rest of your Mac.** Files, SSH keys, the Keychain and system settings are shared. `git-identity` changes the commit author, not access. For real isolation use separate macOS users.
+- **The `claude` command-line tool uses one config folder.** By default it uses `~/.claude`. To use another account's, set `CLAUDE_CONFIG_DIR=~/.claude-<name>` in that terminal.
+- **Backups include everything you sync.** Memories can hold work information. Back up only accounts whose content you may store in that repository.
+- **It relies on Claude honoring `--user-data-dir` and `CLAUDE_CONFIG_DIR`.** An update could change that. After each update `doctor` checks that running accounts are still separate and warns if not.
+- **macOS may ask once** whether the sign-in helper can control Claude. Allow it, or sign-in links cannot be passed on.
 
 ## Uninstall
 
