@@ -17,3 +17,5 @@ jobs:
         run: command -v shellcheck || brew install shellcheck
       - run: make lint
       - run: make test
+      - name: Build the app
+        run: make app

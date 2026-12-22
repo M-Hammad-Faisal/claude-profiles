@@ -25,6 +25,17 @@ make install
 
 This copies the script to `~/.local/bin`. Add that folder to your `PATH` if it is not already there, or choose another prefix with `make install PREFIX=/usr/local`.
 
+## The app
+
+If you prefer not to use Terminal, build the Claude Profiles app. It adds accounts, opens them, signs in, sets a git identity, turns link routing on or off, and runs or schedules the memory backup, all from one window.
+
+```bash
+make app
+open "build/Claude Profiles.app"
+```
+
+Drag it to `/Applications` if you like. It needs Xcode's command line tools to build (`xcode-select --install`). The app is signed only on your Mac (ad-hoc), so if you download a copy built by someone else, macOS asks you to confirm it the first time: right-click it, choose Open, then Open again. The app runs the same `claude-profiles` tool underneath, so everything below also works in Terminal.
+
 ## Quick start
 
 ```bash
@@ -46,6 +57,8 @@ The browser returns from sign-in through a `claude://` link. While you sign in, 
 | `create <name>` | Add a `Claude <Name>` launcher |
 | `open <name\|original>` | Open an account |
 | `login <name\|original>` | Sign in to an account while others stay open |
+| `link-routing on\|off\|status` | Open `claude://` links in the account in front, or ask which one |
+| `status` | List accounts and whether each is running |
 | `reset-links` | Point `claude://` links back at the Claude app, if a sign-in was interrupted |
 | `git-identity <name> <user.name> <email>` | Use a different git identity inside a profile |
 | `list` | Show profiles |
@@ -103,7 +116,7 @@ These come from how macOS and the Claude app work, so this tool cannot remove th
 
 - **Running windows are all named "Claude".** The launchers are called `Claude <Name>`, and each launcher icon carries a coloured badge with the account's initial. Once running, the Dock, menu bar and app switcher take the name and icon from the one installed app. To tell running windows apart, check the account shown inside each, or give each a different appearance (light or dark) in Claude's settings.
 - **Notification clicks can open either account.** macOS ties notifications to the app's bundle ID, which all accounts share, so it chooses which running instance receives the click. The notification text names the account. Turning off notifications in one account avoids the mix-up.
-- **`claude://` links go to whichever account macOS picks.** The exception is sign-in: `login` routes that link to the account you are signing in to. While `login` runs, links belong to the sign-in helper, so do not open other `claude://` links meanwhile.
+- **`claude://` links go to whichever account macOS picks**, unless you turn on `link-routing`. Then a link opens in the account in front, and asks when it can't tell (for example a link from a browser while several accounts are open). Sign-in links always go to the account you are signing in to, and while `login` runs, do not open other `claude://` links.
 - **Accounts share the rest of your Mac.** Files, SSH keys, the Keychain and system settings are shared. `git-identity` changes the commit author, not access. For real isolation use separate macOS users.
 - **The `claude` command-line tool uses one config folder.** By default it uses `~/.claude`. To use another account's, set `CLAUDE_CONFIG_DIR=~/.claude-<name>` in that terminal.
 - **Backups include everything you sync.** Memories can hold work information. Back up only accounts whose content you may store in that repository.

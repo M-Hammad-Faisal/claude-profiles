@@ -1,6 +1,6 @@
 PREFIX ?= $(HOME)/.local
 
-.PHONY: install uninstall test lint
+.PHONY: install uninstall test lint app
 
 install:
 	install -d "$(PREFIX)/bin"
@@ -14,3 +14,6 @@ test:
 
 lint:
 	shellcheck --severity=warning bin/claude-profiles tests/run.sh
+
+app:
+	./app/build.sh

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Added: the Claude Profiles app (`make app`), a window for adding, opening and signing in accounts, git identity, link routing and memory backup.
+- Added: `link-routing on|off|status`. `claude://` links open in the account in front, or ask which account when it is unclear. Added `status`.
+
 ## 0.4.0
 
 - Added: `login` no longer needs other accounts to be quit. A small helper app receives the `claude://` sign-in link and passes it to the account being signed in, then links go back to Claude. Added `reset-links` and a log at `~/Library/Logs/claude-profiles.log`.

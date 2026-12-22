@@ -162,3 +162,41 @@ touch "$HOME/ClaudeProfiles/work/Preferences"
 [[ "$(doctor_out)" == *"still use their own folders"* ]] || fail "healthy update not accepted"
 [[ "$(doctor_out)" == *"matches the last checked version"* ]] || fail "version not remembered"
 pass "doctor checks accounts after Claude updates"
+
+# Link routing: the only running account, else the one in front, else ask.
+cat > "$tmp/links" <<'SH'
+#!/bin/sh
+case "$1" in
+  front) echo "$FAKE_FRONT" ;;
+  ask) shift; echo "asked: $*" >> "$LINKS_LOG"; echo "$FAKE_CHOICE" ;;
+  *) echo "$*" >> "$LINKS_LOG" ;;
+esac
+SH
+chmod +x "$tmp/links"
+export CLAUDE_LINKS="$tmp/links"
+"$cli" link-routing on >/dev/null
+[[ "$("$cli" link-routing status)" == on ]] || fail "routing not enabled"
+two_apps() { printf '#!/bin/sh\necho "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"\necho "  43 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/other"\n' "$CLAUDE_APP" "$HOME" "$CLAUDE_APP" "$HOME" > "$tmp/ps"; chmod +x "$tmp/ps"; }
+rm -rf "$HOME/ClaudeProfiles/other"; mkdir -p "$HOME/ClaudeProfiles/other"
+two_apps
+: > "$LINKS_LOG"
+FAKE_FRONT=43 CLAUDE_PS="$tmp/ps" "$cli" route "claude://a" >/dev/null
+grep -q "forward 43 claude://a" "$LINKS_LOG" || fail "link did not go to the account in front"
+! grep -q "^asked" "$LINKS_LOG" || fail "asked although an account was in front"
+: > "$LINKS_LOG"
+FAKE_FRONT=999 FAKE_CHOICE=work CLAUDE_PS="$tmp/ps" "$cli" route "claude://b" >/dev/null
+grep -q "asked: other work" "$LINKS_LOG" && grep -q "forward 42 claude://b" "$LINKS_LOG" || fail "did not ask, or ignored the answer"
+: > "$LINKS_LOG"
+FAKE_FRONT=999 FAKE_CHOICE='' CLAUDE_PS="$tmp/ps" "$cli" route "claude://c" >/dev/null
+! grep -q forward "$LINKS_LOG" || fail "opened a link after the prompt was cancelled"
+printf '#!/bin/sh\necho "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"\n' "$CLAUDE_APP" "$HOME" > "$tmp/ps"
+: > "$LINKS_LOG"
+CLAUDE_PS="$tmp/ps" "$cli" route "claude://d" >/dev/null
+grep -q "forward 42 claude://d" "$LINKS_LOG" && ! grep -q "^asked" "$LINKS_LOG" || fail "single running account should get the link"
+"$cli" link-routing off >/dev/null
+[[ "$("$cli" link-routing status)" == off ]] || fail "routing not disabled"
+pass "links open in the account in front, ask when unclear, and can be switched off"
+
+printf '#!/bin/sh\necho "  42 %s/Contents/MacOS/Claude --user-data-dir=%s/ClaudeProfiles/work"\n' "$CLAUDE_APP" "$HOME" > "$tmp/ps"
+[[ "$(CLAUDE_PS="$tmp/ps" "$cli" status | tr '\t' ' ' | grep '^work')" == "work running" ]] || fail "status"
+pass "status lists accounts"

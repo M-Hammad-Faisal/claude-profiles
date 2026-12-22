@@ -2,7 +2,7 @@
 # Run several Claude desktop accounts side by side on one Mac, and back up their memories.
 set -euo pipefail
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 
 APPS_DIR="$HOME/Applications"
 DATA_DIR="$HOME/ClaudeProfiles"
@@ -11,6 +11,7 @@ MEMORY_REPO="${CLAUDE_MEMORY_REPO:-$HOME/claude-memories-backup}"
 AGENT="$HOME/Library/LaunchAgents/$ID_PREFIX.sync.plist"
 LOGIN_STATE="$DATA_DIR/.login"
 LOGIN_TTL=900
+LINKS_ON="$DATA_DIR/.link-routing"
 ROUTER_APP="$DATA_DIR/.router/Claude Link Router.app"
 ROUTER_ID="$ID_PREFIX.router"
 VERIFIED_FILE="$DATA_DIR/.verified-version"
@@ -24,7 +25,10 @@ usage: claude-profiles <command>
   create <name>          add a "Claude <Name>" launcher with its own login and config
   open <name|original>   open an account
   login <name|original>  sign in to an account; other accounts can stay open
+  link-routing on|off|status
+                         send claude:// links to the account in front (asks if unclear)
   reset-links            point claude:// links back at the Claude app
+  status                 list accounts and whether each is running
   git-identity <name> <user.name> <email>
                          commit with a different identity inside that profile
   list                   show profiles
@@ -206,8 +210,17 @@ jxa() {
   return "$status"
 }
 
+applescript() {
+  local script status=0
+  script=$(mktemp)
+  cat > "$script"
+  /usr/bin/osascript "$script" "$@" || status=$?
+  rm -f "$script"
+  return "$status"
+}
+
 # Everything that talks to macOS about claude:// links. Tests replace it with CLAUDE_LINKS.
-#   get | set <bundle id> | forward <pid> <url> | build <claude-profiles path>
+#   get | set <bundle id> | forward <pid> <url> | front | ask <names...> | build <claude-profiles path>
 links() {
   if [[ -n "${CLAUDE_LINKS:-}" ]]; then "$CLAUDE_LINKS" "$@"; return; fi
   case "$1" in
@@ -241,6 +254,20 @@ function run(argv) {
 }
 JS
     ;;
+    front) jxa <<'JS'
+ObjC.import('AppKit');
+function run() { return String($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier); }
+JS
+    ;;
+    ask) shift; applescript "$@" <<'AS'
+on run argv
+	tell me to activate
+	set picked to choose from list argv with title "Claude link" with prompt "Open this link in which Claude account?" OK button name "Open" cancel button name "Cancel"
+	if picked is false then return ""
+	return item 1 of picked
+end run
+AS
+    ;;
     build) build_router "$2" ;;
   esac
 }
@@ -273,7 +300,8 @@ EOF
 }
 
 restore_links() {
-  links set "$(bundle_id "$LOGIN_SRC")" >/dev/null 2>&1 || true
+  if [[ -f "$LINKS_ON" ]]; then links set "$ROUTER_ID" >/dev/null 2>&1 || true
+  else links set "$(bundle_id "$LOGIN_SRC")" >/dev/null 2>&1 || true; fi
   rm -f "$LOGIN_STATE"
 }
 
@@ -298,32 +326,117 @@ cmd_login() {
   else echo "Signed in."; fi
 }
 
-# Called by the helper with the claude:// link. Hands it to the account being signed in.
+# Running accounts, one "name pid" line each. An account that uses the app's default folder
+# is listed under its own name.
+running_accounts() {
+  local src="$1" dir name pid seen=" "
+  for dir in "$DATA_DIR"/*/; do
+    [[ -d "$dir" ]] || continue
+    name=$(basename "$dir")
+    pid=$(running_pid "$src" "$DATA_DIR/$name")
+    [[ -n "$pid" && "$seen" != *" $pid "* ]] || continue
+    seen="$seen$pid "
+    echo "$name $pid"
+  done
+  pid=$(running_pid "$src" "")
+  if [[ -n "$pid" && "$seen" != *" $pid "* ]]; then echo "original $pid"; fi
+}
+
+# Pick where a link should open: the only running account, else the one in front, else ask.
+# Prints "name pid", or nothing if the user cancels.
+pick_account() {
+  local src="$1" list count front choice name pid names=() dir
+  list=$(running_accounts "$src")
+  count=$(printf '%s\n' "$list" | grep -c . || true)
+  if (( count == 1 )); then echo "$list"; return 0; fi
+  if (( count > 1 )); then
+    front=$(links front 2>/dev/null || true)
+    while read -r name pid; do
+      if [[ "$pid" == "$front" ]]; then echo "$name $pid"; return 0; fi
+      names+=("$name")
+    done <<< "$list"
+  else
+    for dir in "$DATA_DIR"/*/; do
+      [[ -d "$dir" ]] && names+=("$(basename "$dir")")
+    done
+    names+=(original)
+  fi
+  choice=$(links ask "${names[@]}") || return 0
+  [[ -n "$choice" ]] || return 0
+  if (( count > 1 )); then
+    while read -r name pid; do
+      if [[ "$name" == "$choice" ]]; then echo "$name $pid"; return 0; fi
+    done <<< "$list"
+    return 0
+  fi
+  cmd_open "$choice" >/dev/null 2>&1 || return 0
+  for _ in $(seq 1 40); do
+    if [[ "$choice" == "original" ]]; then pid=$(running_pid "$src" ""); else pid=$(running_pid "$src" "$DATA_DIR/$choice"); fi
+    [[ -z "$pid" ]] || { sleep 2; echo "$choice $pid"; return 0; }
+    sleep 1
+  done
+}
+
+# Called by the helper with the claude:// link. Hands it to the right account.
 cmd_route() {
-  local url="${1:-}" name="" stamp=0 src datadir="" pid=""
+  local url="${1:-}" name="" stamp=0 src datadir="" pid="" picked="" routed=""
   [[ -n "$url" ]] || die "usage: claude-profiles route <url>"
   src=$(source_app)
   [[ ! -f "$LOGIN_STATE" ]] || read -r name stamp < "$LOGIN_STATE" || true
   if [[ -n "$name" ]] && (( $(date +%s) - ${stamp:-0} < LOGIN_TTL )); then
     [[ "$name" == "original" ]] || datadir="$DATA_DIR/$name"
     pid=$(running_pid "$src" "$datadir")
+    routed=1
+  elif [[ -f "$LINKS_ON" ]]; then
+    picked=$(pick_account "$src" || true)
+    name=""
+    if [[ -n "$picked" ]]; then read -r name pid <<< "$picked"; fi
+    routed=1
   fi
   rm -f "$LOGIN_STATE"
-  links set "$(bundle_id "$src")" >/dev/null 2>&1 || true
+  [[ -f "$LINKS_ON" ]] || links set "$(bundle_id "$src")" >/dev/null 2>&1 || true
   local log="$HOME/Library/Logs/claude-profiles.log"
   mkdir -p "$(dirname "$log")"
   if [[ -n "$pid" ]] && links forward "$pid" "$url" 2>>"$log"; then
     echo "Sent the link to $name"
     echo "$(date '+%F %T') sent a claude:// link to $name (pid $pid)" >> "$log"
+  elif [[ -n "$routed" && -f "$LINKS_ON" && -z "$pid" ]]; then
+    echo "$(date '+%F %T') link not opened: no account chosen" >> "$log"
   else
     echo "$(date '+%F %T') could not reach ${name:-any account}; opened the Claude app instead" >> "$log"
     "${CLAUDE_OPEN:-/usr/bin/open}" -a "$src" "$url"
   fi
 }
 
+cmd_link_routing() {
+  case "${1:-status}" in
+    on)
+      LOGIN_SRC=$(source_app)
+      links build "$(self_path)"
+      links set "$ROUTER_ID" || die "could not take over claude:// links"
+      mkdir -p "$DATA_DIR"; touch "$LINKS_ON"
+      echo "claude:// links now open in the account in front, or ask which one." ;;
+    off) cmd_reset_links ;;
+    status) if [[ -f "$LINKS_ON" ]]; then echo on; else echo off; fi ;;
+    *) die "usage: claude-profiles link-routing on|off|status" ;;
+  esac
+}
+
+cmd_status() {
+  local src dir name pid
+  src=$(source_app)
+  for dir in "$DATA_DIR"/*/; do
+    [[ -d "$dir" ]] || continue
+    name=$(basename "$dir")
+    [[ "$(bundle_id "$(app_path "$name")")" == "$ID_PREFIX.$name" ]] || continue
+    pid=$(running_pid "$src" "$DATA_DIR/$name")
+    printf '%s\t%s\n' "$name" "$([[ -n "$pid" ]] && echo running || echo stopped)"
+  done
+}
+
 cmd_reset_links() {
   links set "$(bundle_id "$(source_app)")"
-  rm -f "$LOGIN_STATE"
+  rm -f "$LOGIN_STATE" "$LINKS_ON"
   echo "claude:// links now go to the Claude app."
 }
 
@@ -414,8 +527,13 @@ cmd_doctor() {
   fi
   command -v git >/dev/null || { echo "  problem: git is not installed"; problems=1; }
   check_update "$src" "${1:-}" || problems=1
-  if [[ "$(links get 2>/dev/null || true)" == "$ROUTER_ID" && ! -f "$LOGIN_STATE" ]]; then
+  local handler
+  handler=$(links get 2>/dev/null || true)
+  if [[ "$handler" == "$ROUTER_ID" && ! -f "$LOGIN_STATE" && ! -f "$LINKS_ON" ]]; then
     echo "  problem: claude:// links still go to the sign-in helper; run: claude-profiles reset-links"
+    problems=1
+  elif [[ -f "$LINKS_ON" && "$handler" != "$ROUTER_ID" ]]; then
+    echo "  problem: link routing is on but another app took claude:// links; run: claude-profiles link-routing on"
     problems=1
   fi
   for dir in "$DATA_DIR"/*/; do
@@ -533,8 +651,9 @@ cmd_unschedule() {
 }
 
 case "${1:-}" in
-  create|open|login|route|list|remove|doctor|sync|schedule|unschedule) command="$1"; shift; "cmd_$command" "$@" ;;
+  create|open|login|route|list|remove|doctor|sync|schedule|unschedule|status) command="$1"; shift; "cmd_$command" "$@" ;;
   reset-links) cmd_reset_links ;;
+  link-routing) shift; cmd_link_routing "$@" ;;
   git-identity) shift; cmd_git_identity "$@" ;;
   version|--version|-v) echo "claude-profiles $VERSION" ;;
   ""|help|--help|-h) usage ;;
