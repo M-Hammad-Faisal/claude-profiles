@@ -30,7 +30,6 @@ struct ContentView: View {
             accountsBox
             addRow
             linksBox
-            backupBox
             statusBox
         }
         .padding(18)
@@ -111,24 +110,6 @@ struct ContentView: View {
         }
     }
 
-    private var backupBox: some View {
-        GroupBox("Memory backup") {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    TextField("Backup folder", text: $model.backupFolder).textFieldStyle(.roundedBorder)
-                    Button("Choose…", action: chooseFolder)
-                }
-                HStack {
-                    Button("Back up now") { Task { await model.backUpNow() } }
-                    Toggle("Back up daily at 9:00", isOn: Binding(
-                        get: { model.dailyBackup }, set: { on in Task { await model.setDailyBackup(on) } }))
-                }
-                Text("Add a private Git remote inside the folder to push backups. Memories can contain work information.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.padding(4)
-        }
-    }
-
     private var statusBox: some View {
         GroupBox("Status") {
             VStack(alignment: .leading, spacing: 8) {
@@ -139,14 +120,6 @@ struct ContentView: View {
                 Button("Check setup") { Task { await model.checkSetup() } }
             }.padding(4)
         }
-    }
-
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let url = panel.url { model.backupFolder = url.path }
     }
 
     private func identitySheet(_ account: Account) -> some View {

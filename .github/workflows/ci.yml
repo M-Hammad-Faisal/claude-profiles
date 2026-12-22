@@ -12,10 +12,17 @@ jobs:
   test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install ShellCheck
         run: command -v shellcheck || brew install shellcheck
       - run: make lint
       - run: make test
       - name: Build the app
-        run: make app
+        run: make dist
+      - name: Keep the latest build
+        uses: actions/upload-artifact@v7
+        with:
+          name: Claude-Profiles-app
+          path: build/Claude-Profiles-*.zip
+          if-no-files-found: error
+          retention-days: 30

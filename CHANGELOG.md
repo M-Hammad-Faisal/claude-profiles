@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Removed: the memory backup (`sync`, `schedule`, `unschedule`, `CLAUDE_MEMORY_REPO`) and its section in the app. It was a personal add-on and is not part of managing accounts. If you used `schedule`, run `launchctl unload ~/Library/LaunchAgents/com.claudeprofiles.sync.plist` and delete that file.
+- Added: an app icon.
+- Added: CI builds the app on every push and keeps the zip as an artifact; pushing a `v*` tag publishes a GitHub release with the app.
+- Updated: GitHub Actions to `actions/checkout@v7` and `actions/upload-artifact@v7`.
+
 ## 0.5.0
 
 - Added: the Claude Profiles app (`make app`), a window for adding, opening and signing in accounts, git identity, link routing and memory backup.

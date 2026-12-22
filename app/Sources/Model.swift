@@ -15,17 +15,11 @@ final class Model: ObservableObject {
     @Published var appFound = true
     @Published var signingIn: String?
     @Published var linkRouting = false
-    @Published var dailyBackup = false
-    @Published var backupFolder: String {
-        didSet { UserDefaults.standard.set(backupFolder, forKey: "backupFolder") }
-    }
 
     private var loginProcess: Process?
     private let cliPath: String
-    private let agentPath = NSHomeDirectory() + "/Library/LaunchAgents/com.claudeprofiles.sync.plist"
 
     init() {
-        backupFolder = UserDefaults.standard.string(forKey: "backupFolder") ?? NSHomeDirectory() + "/claude-memories-backup"
         cliPath = Model.installCLI()
     }
 
@@ -46,7 +40,6 @@ final class Model: ObservableObject {
 
     private func environment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        env["CLAUDE_MEMORY_REPO"] = backupFolder
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
         return env
     }
@@ -91,7 +84,6 @@ final class Model: ObservableObject {
         }
         let routing = await run(["link-routing", "status"])
         linkRouting = routing.text == "on"
-        dailyBackup = FileManager.default.fileExists(atPath: agentPath)
     }
 
     private func report(_ title: String, _ args: [String]) async {
@@ -105,7 +97,6 @@ final class Model: ObservableObject {
     func open(_ name: String) async { await report("Opening \(name)", ["open", name]) }
     func remove(_ name: String) async { await report("Removing \(name)", ["remove", name]) }
     func checkSetup() async { await report("Checking", ["doctor"]) }
-    func backUpNow() async { await report("Backing up", ["sync"]) }
 
     func gitIdentity(_ name: String, user: String, email: String) async {
         await report("Saving identity", ["git-identity", name, user, email])
@@ -113,10 +104,6 @@ final class Model: ObservableObject {
 
     func setLinkRouting(_ on: Bool) async {
         await report("Updating links", ["link-routing", on ? "on" : "off"])
-    }
-
-    func setDailyBackup(_ on: Bool) async {
-        await report("Updating schedule", on ? ["schedule", "9"] : ["unschedule"])
     }
 
     func signIn(_ name: String) async {

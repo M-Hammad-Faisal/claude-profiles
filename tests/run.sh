@@ -7,7 +7,6 @@ tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
 export HOME="$tmp/home" CLAUDE_APP="$tmp/Claude.app"
-unset CLAUDE_MEMORY_REPO
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.test
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.test
 
@@ -51,16 +50,6 @@ pass "profiles can have their own git identity"
 ! "$cli" create original 2>/dev/null || fail "accepted a reserved name"
 pass "names are validated"
 
-mkdir -p "$HOME/.claude-work/projects/-demo/memory"
-echo note > "$HOME/.claude-work/projects/-demo/memory/MEMORY.md"
-ln -s "$HOME/.claude-work" "$HOME/.claude"
-"$cli" sync >/dev/null
-repo="$HOME/claude-memories-backup"
-[[ -f "$repo/work/-demo/memory/MEMORY.md" ]] || fail "memory not backed up"
-[[ ! -e "$repo/default" ]] || fail "symlinked config copied twice"
-[[ "$("$cli" sync)" == *"No changes."* ]] || fail "second sync should be a no-op"
-pass "sync backs up each account once"
-
 "$cli" remove work >/dev/null
 [[ ! -d "$app" && -d "$HOME/ClaudeProfiles/work" && -d "$HOME/.claude-work" ]] || fail "remove"
 pass "remove keeps data"
@@ -97,30 +86,6 @@ CLAUDE_PS="$tmp/ps" "$cli" route "claude://old" >/dev/null
 ! grep -q forward "$LINKS_LOG" || fail "forwarded a stale sign-in"
 pass "a stale sign-in request is ignored"
 
-git init -q --bare "$tmp/remote.git"
-git -C "$repo" remote add origin "$tmp/remote.git"
-"$cli" sync >/dev/null
-branch=$(git -C "$repo" symbolic-ref --short HEAD)
-git clone -q -b "$branch" "$tmp/remote.git" "$tmp/other"
-echo other > "$tmp/other/other.md"
-git -C "$tmp/other" add -A
-git -C "$tmp/other" commit -qm other
-git -C "$tmp/other" push -q
-echo more > "$HOME/.claude-work/projects/-demo/memory/more.md"
-"$cli" sync >/dev/null || fail "sync failed when the remote was ahead"
-[[ -f "$repo/other.md" ]] || fail "remote changes not merged"
-pass "sync merges a newer remote before pushing"
-
-export CLAUDE_LAUNCHCTL=true
-mkdir -p "$tmp/a & b"
-cp "$cli" "$tmp/a & b/claude-profiles"
-"$tmp/a & b/claude-profiles" schedule 7 >/dev/null
-plutil -lint "$HOME/Library/LaunchAgents/com.claudeprofiles.sync.plist" >/dev/null || fail "invalid plist"
-rm "$tmp/a & b/claude-profiles"
-[[ "$("$cli" doctor || true)" == *"script missing"* ]] || fail "doctor missed a moved script"
-pass "schedule escapes paths and doctor finds a moved script"
-
-unset CLAUDE_LAUNCHCTL
 export CLAUDE_FOCUS="$tmp/focus"
 printf '#!/bin/sh\necho "focused $1"\n' > "$CLAUDE_FOCUS"
 chmod +x "$CLAUDE_FOCUS"

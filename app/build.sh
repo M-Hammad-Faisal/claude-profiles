@@ -13,6 +13,7 @@ done
 lipo -create -output "$app/Contents/MacOS/ClaudeProfiles" "$out"/ClaudeProfiles-arm64 "$out"/ClaudeProfiles-x86_64
 rm -f "$out"/ClaudeProfiles-arm64 "$out"/ClaudeProfiles-x86_64
 cp "$root/bin/claude-profiles" "$app/Contents/Resources/claude-profiles"
+cp "$root/app/Icon.icns" "$app/Contents/Resources/Icon.icns"
 version=$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$root/bin/claude-profiles")
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -21,6 +22,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.claudeprofiles.app</string>
   <key>CFBundleName</key><string>Claude Profiles</string>
   <key>CFBundleExecutable</key><string>ClaudeProfiles</string>
+  <key>CFBundleIconFile</key><string>Icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
