@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Added: each launcher icon gets a coloured badge with the account's first letter, so launchers are easy to tell apart in Finder, the Dock (when pinned) and Spotlight. Run `create <name>` again to update existing launchers.
+
 ## 0.2.1
 
 - Fixed: opening an account that is already running started a second copy on the same data folder. It is now brought to the front. Run `create <name>` again to update existing launchers.
